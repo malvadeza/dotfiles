@@ -79,6 +79,7 @@ ctx_input=$(printf '%s' "$input" | jq -r '.context_window.total_input_tokens // 
 ctx_max=$(printf '%s' "$input" | jq -r '.context_window.context_window_size // 0' 2>/dev/null)
 
 cost_usd=$(printf '%s' "$input" | jq -r '.cost.total_cost_usd // empty' 2>/dev/null)
+session_duration_ms=$(printf '%s' "$input" | jq -r '.cost.total_duration_ms // empty' 2>/dev/null)
 lines_added=$(printf '%s' "$input" | jq -r '.cost.total_lines_added // 0' 2>/dev/null)
 lines_removed=$(printf '%s' "$input" | jq -r '.cost.total_lines_removed // 0' 2>/dev/null)
 
@@ -195,6 +196,25 @@ else
   cost_fmt="\$0.00"
 fi
 
+# --- session duration ---
+# Converts total_duration_ms to a compact human-readable string:
+#   >= 1h  → "Xh Ym"
+#   >= 1m  → "Ym Zs"
+#   < 1m   → "Zs"
+if [ -n "$session_duration_ms" ] && [ "$session_duration_ms" != "null" ]; then
+  session_duration_fmt=$(awk -v ms="$session_duration_ms" 'BEGIN {
+    total_s = int(ms / 1000)
+    h = int(total_s / 3600)
+    m = int((total_s % 3600) / 60)
+    s = total_s % 60
+    if (h > 0)      printf "%dh %dm", h, m
+    else if (m > 0) printf "%dm %ds", m, s
+    else            printf "%ds", s
+  }')
+else
+  session_duration_fmt=""
+fi
+
 # --- git branch (skip optional locks, run in target dir) ---
 branch=""
 git_top=""
@@ -230,6 +250,9 @@ fi
 line1="${BOLD}${model_name}${RESET} ${GRAY}|${RESET} ${MAGENTA_VIVID}${effort_level}${RESET}"
 line1="${line1} ${GRAY}|${RESET} ${bar} ${GRAY}-${RESET} ${ctx_input_fmt}/${ctx_max_fmt}"
 line1="${line1} ${GRAY}|${RESET} ${CYAN_VIVID}${cost_fmt}${RESET}"
+if [ -n "$session_duration_fmt" ]; then
+  line1="${line1} ${GRAY}|${RESET} ${YELLOW_TRUE}${session_duration_fmt}${RESET}"
+fi
 
 # --- line 2: repo | -removed / +added | branch | worktree | PR-link ---
 # branch and worktree always show now -- "-" is used as a placeholder when
@@ -284,7 +307,7 @@ fi
   echo "ctx_input/ctx_max (parsed): [${ctx_input}]/[${ctx_max}]"
   echo "pct_int (final, incl. fallback calc): [${pct_int}]"
   echo "filled/bar_width: [${filled:-n/a}]/[${bar_width}]"
-  echo "cost (raw): [$(printf '%s' "$input" | jq -c '.cost // "MISSING"' 2>/dev/null)]"
+  echo "cost (raw): [$(printf '%s' "$input" | jq -c '.cost // "MISSING"' 2>/dev/null)]  session_duration_fmt: [${session_duration_fmt:-none}]"
   echo "repo_name: [${repo_name}]  worktree_display: [${worktree_display}]  branch_display: [${branch_display}]"
   echo "pr (raw): [$(printf '%s' "$input" | jq -c '.pr // "MISSING"' 2>/dev/null)]  pr_number: [${pr_number}]  pr_review_state: [${pr_review_state}]"
   echo "cwd: [${cwd}]  git_top: [${git_top}]  lang_root: [${lang_root}]  lang_badge: [${lang_badge:-none}]"
