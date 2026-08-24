@@ -89,11 +89,11 @@ _proj_completion() {
 }
 compdef _proj_completion proj
 
-# gwtstatus - Show dirty/clean state of all worktrees
+# gwt-status - Show dirty/clean state of all worktrees
 # Usage:
-#   gwtstatus           → uses current repo
-#   gwtstatus <repo>    → uses ~/Projects/<repo>
-function gwtstatus() {
+#   gwt-status           → uses current repo
+#   gwt-status <repo>    → uses ~/Projects/<repo>
+function gwt-status() {
     local anchor
     if [ -n "$1" ]; then
         anchor=$(_gwt_find_anchor "$1") || return 1
@@ -112,17 +112,17 @@ function gwtstatus() {
           done
 }
 
-_gwtstatus_completion() {
+_gwt_status_completion() {
     compadd -- $(find "$HOME/Projects" -maxdepth 1 -mindepth 1 -type d -exec basename {} \;)
 }
-compdef _gwtstatus_completion gwtstatus
+compdef _gwt_status_completion gwt-status
 
-# gwtls - List worktrees (overrides oh-my-zsh alias with repo-name support)
+# gwt-ls - List worktrees (overrides oh-my-zsh alias with repo-name support)
 # Usage:
-#   gwtls               → uses current repo
-#   gwtls <repo>        → uses ~/Projects/<repo>
+#   gwt-ls               → uses current repo
+#   gwt-ls <repo>        → uses ~/Projects/<repo>
 unalias gwtls 2>/dev/null
-function gwtls() {
+function gwt-ls() {
     local anchor
     if [ -n "$1" ]; then
         anchor=$(_gwt_find_anchor "$1") || return 1
@@ -132,28 +132,30 @@ function gwtls() {
     git -C "$anchor" worktree list
 }
 
-_gwtls_completion() {
+_gwt_ls_completion() {
     compadd -- $(find "$HOME/Projects" -maxdepth 1 -mindepth 1 -type d -exec basename {} \;)
 }
-compdef _gwtls_completion gwtls
+compdef _gwt_ls_completion gwt-ls
 
-# gwtadd - Create a worktree under ~/Projects/<repo>/<branch> and cd into it
+# gwt-add - Create a worktree under ~/Projects/<repo>/<dir-name> and cd into it
 # Handles three cases automatically:
 #   - branch already exists locally   → git worktree add <path> <branch>
 #   - branch exists only on remote    → git worktree add <path> -b <branch> origin/<branch>
 #   - branch doesn't exist anywhere   → git worktree add <path> -b <branch> <base>
 # Usage:
-#   gwtadd <branch>             new branch from main, or checkout existing
-#   gwtadd <branch> <base>      new branch from <base> (ignored if branch already exists)
-function gwtadd() {
+#   gwt-add <branch>                    new branch from main, or checkout existing
+#   gwt-add <branch> <base>             new branch from <base> (ignored if branch already exists)
+#   gwt-add <branch> <base> <dir-name>  use a custom directory name instead of the branch name
+function gwt-add() {
     local branch="$1"
     local base="${2:-main}"
-    [ -z "$branch" ] && { echo "Usage: gwtadd <branch> [base-branch]"; return 1 }
+    local dirname="${3:-$branch}"
+    [ -z "$branch" ] && { echo "Usage: gwt-add <branch> [base-branch] [dir-name]"; return 1 }
 
     local repo_root
     repo_root=$(git worktree list --porcelain | awk 'NR==1{print $2}')
     local wt_path
-    wt_path="$(dirname "$repo_root")/$branch"
+    wt_path="$(dirname "$repo_root")/$dirname"
 
     if git show-ref --verify --quiet "refs/heads/$branch"; then
         # Branch exists locally
@@ -172,7 +174,8 @@ function gwtadd() {
 
 # Completion: arg 1 = existing local/remote branches or free-form new name
 #             arg 2 = local branch for base (only shown when creating new)
-_gwtadd_completion() {
+#             arg 3 = optional custom directory name (defaults to branch name)
+_gwt_add_completion() {
     if (( CURRENT == 2 )); then
         # Suggest local + remote branches as candidates (covers checkout existing case)
         compadd -- $(git branch --all --format='%(refname:short)' 2>/dev/null \
@@ -181,13 +184,13 @@ _gwtadd_completion() {
         compadd -- $(git branch --format='%(refname:short)' 2>/dev/null)
     fi
 }
-compdef _gwtadd_completion gwtadd
+compdef _gwt_add_completion gwt-add
 
-# gwts - Switch to a worktree of the current repo
+# gwt-switch - Switch to a worktree of the current repo
 # Usage:
-#   gwts               → interactive picker
-#   gwts <branch>      → jump directly to that branch's worktree
-function gwts() {
+#   gwt-switch               → interactive picker
+#   gwt-switch <branch>      → jump directly to that branch's worktree
+function gwt-switch() {
     local repo_root
     repo_root=$(git worktree list --porcelain | awk 'NR==1{print $2}')
     local repo_dir
@@ -212,18 +215,18 @@ function gwts() {
 }
 
 # Completion: arg 1 = existing worktree branches
-_gwts_completion() {
+_gwt_switch_completion() {
     if (( CURRENT == 2 )); then
         compadd -- $(git worktree list --porcelain \
             | awk '/^branch/{print $2}' \
             | sed 's|refs/heads/||' 2>/dev/null)
     fi
 }
-compdef _gwts_completion gwts
+compdef _gwt_switch_completion gwt-switch
 
-# gwtkill - Remove a worktree and delete its branch
-# Usage: gwtkill [branch]   (omit to pick with fzf)
-function gwtkill() {
+# gwt-kill - Remove a worktree and delete its branch
+# Usage: gwt-kill [branch]   (omit to pick with fzf)
+function gwt-kill() {
     local branch="$1"
 
     if [ -z "$branch" ]; then
@@ -251,7 +254,7 @@ function gwtkill() {
 }
 
 # Completion: arg 1 = existing worktree branches (excluding current branch)
-_gwtkill_completion() {
+_gwt_kill_completion() {
     if (( CURRENT == 2 )); then
         local current_branch
         current_branch=$(git symbolic-ref --short HEAD 2>/dev/null)
@@ -261,65 +264,77 @@ _gwtkill_completion() {
             | grep -v "^${current_branch}$" 2>/dev/null)
     fi
 }
-compdef _gwtkill_completion gwtkill
+compdef _gwt_kill_completion gwt-kill
 
-# gwtfork - Create a new worktree branching off the current branch
-# Usage: gwtfork <new-branch>
-function gwtfork() {
+# gwt-fork - Create a new worktree branching off the current branch
+# Usage: gwt-fork <new-branch>
+function gwt-fork() {
     local branch="$1"
-    [ -z "$branch" ] && { echo "Usage: gwtfork <new-branch>"; return 1 }
-    gwtadd "$branch" "$(git symbolic-ref --short HEAD)"
+    [ -z "$branch" ] && { echo "Usage: gwt-fork <new-branch>"; return 1 }
+    gwt-add "$branch" "$(git symbolic-ref --short HEAD)"
 }
 
-# Completion: gwtfork takes a free-form new branch name (no suggestions)
-_gwtfork_completion() { }
-compdef _gwtfork_completion gwtfork
+# Completion: gwt-fork takes a free-form new branch name (no suggestions)
+_gwt_fork_completion() { }
+compdef _gwt_fork_completion gwt-fork
 
-# gwthelp - Print worktree command reference and example flows
-function gwthelp() {
+# gwt-help - Print worktree command reference and example flows
+function gwt-help() {
     echo ""
     echo "  Git Worktree Helpers"
     echo "  Layout: ~/Projects/<repo>/<branch>"
     echo ""
     echo "  Commands"
     echo "  ──────────────────────────────────────────────────────────────"
-    echo "  proj <repo>                 fzf-pick a worktree and jump in"
-    echo "  proj <repo> <branch>        jump directly to a worktree"
-    echo "  gwtls  [repo]               list worktrees (current repo or named)"
-    echo "  gwtstatus [repo]            dirty/clean state of all worktrees"
-    echo "  gwtadd <branch> [base]      create worktree + cd (auto-detects existing branches)"
-    echo "  gwts                        fzf-switch between worktrees of current repo"
-    echo "  gwtkill [branch]            remove worktree + delete branch (fzf if omitted)"
-    echo "  gwtfork <branch>            new worktree branching off current HEAD"
+    echo "  proj <repo>                      fzf-pick a worktree and jump in"
+    echo "  proj <repo> <branch>             jump directly to a worktree"
+    echo "  gwt-ls  [repo]                   list worktrees (current repo or named)"
+    echo "  gwt-status [repo]                dirty/clean state of all worktrees"
+    echo "  gwt-add <branch> [base] [dir]    create worktree + cd (auto-detects existing branches)"
+    echo "  gwt-switch                       fzf-switch between worktrees of current repo"
+    echo "  gwt-kill [branch]                remove worktree + delete branch (fzf if omitted)"
+    echo "  gwt-fork <branch>                new worktree branching off current HEAD"
     echo ""
     echo "  Flows"
     echo "  ──────────────────────────────────────────────────────────────"
     echo "  Start a new feature"
-    echo "    proj partners             # pick worktree via fzf"
-    echo "    gwtadd feat/payments main # create + cd into new worktree"
+    echo "    proj partners                  # pick worktree via fzf"
+    echo "    gwt-add feat/payments main     # create + cd into new worktree"
     echo ""
     echo "  Check out an existing / remote branch"
-    echo "    gwtadd feat/payments      # auto-detects local or origin branch"
+    echo "    gwt-add feat/payments          # auto-detects local or origin branch"
+    echo ""
+    echo "  Custom directory name"
+    echo "    gwt-add feat/long-name main short  # worktree dir = short, branch = feat/long-name"
     echo ""
     echo "  Switch between open worktrees"
-    echo "    gwts                      # fzf picker, no stashing needed"
+    echo "    gwt-switch                    # fzf picker, no stashing needed"
     echo ""
     echo "  Inspect any repo from anywhere"
-    echo "    gwtls partners"
-    echo "    gwtstatus partners"
+    echo "    gwt-ls partners"
+    echo "    gwt-status partners"
     echo ""
     echo "  Spike off current branch, keep it isolated"
-    echo "    gwtfork spike/experiment  # branches from current HEAD"
-    echo "    gwtkill spike/experiment  # removes worktree + branch when done"
+    echo "    gwt-fork spike/experiment     # branches from current HEAD"
+    echo "    gwt-kill spike/experiment     # removes worktree + branch when done"
     echo ""
     echo "  End-of-day cleanup"
-    echo "    gwtkill                   # fzf-pick which worktree to delete"
+    echo "    gwt-kill                      # fzf-pick which worktree to delete"
     echo ""
 }
 
-# Completion: gwthelp takes no arguments
-_gwthelp_completion() { }
-compdef _gwthelp_completion gwthelp
+# Completion: gwt-help takes no arguments
+_gwt_help_completion() { }
+compdef _gwt_help_completion gwt-help
+
+# Short aliases for gwt-* commands
+alias g-st='gwt-status'
+alias g-ls='gwt-ls'
+alias g-add='gwt-add'
+alias g-switch='gwt-switch'
+alias g-kill='gwt-kill'
+alias g-fork='gwt-fork'
+alias g-help='gwt-help'
 
 # zshupdate - Update oh-my-zsh and custom plugins
 function zshupdate() {
