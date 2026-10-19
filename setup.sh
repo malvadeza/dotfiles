@@ -59,5 +59,15 @@ else
   echo "Dotfiles: Created $zsh_overrides_file."
 fi
 
+# Claude Code global instructions (~/.claude/CLAUDE.md)
+claude_md_file="${HOME}/.claude/CLAUDE.md"
+mkdir -p "${HOME}/.claude"
+if [ -e "$claude_md_file" ] && [ ! -L "$claude_md_file" ]; then
+  echo "Dotfiles: Skipping claude CLAUDE.md, already exists and is not a symlink."
+else
+  ln -sfn "${dotfiles_dir}/CLAUDE.md" "$claude_md_file"
+  echo "Dotfiles: Created symlink for claude CLAUDE.md."
+fi
+
 echo "Dotfiles: Setup complete."
 
