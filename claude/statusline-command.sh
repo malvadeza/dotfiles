@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # Claude Code multi-line status line
 # Line 1: Model | effort (always shown, "none" if unavailable) | context bar
-#         (green 0-30% / yellow 31-70% / red 70-100% zones) - size/max | cost
+#         (green 0-30% / yellow 31-70% / red 70-100% zones) + " NN%" label
+#         (used_percentage, the single source for bar and label) - used/max
+#         (current context: current_usage input + cache creation + cache read,
+#         over context_window_size; derived from the % if current_usage is
+#         null) | Σ total_input_tokens + total_output_tokens | cost | duration
+#         Legend: Σ is the sum of context_window.total_input_tokens and
+#         total_output_tokens as reported by Claude Code (per the statusline
+#         docs these describe the most recent API response, not a running
+#         session total); used/max is what the % is based on.
 # Line 2: repo | -lines removed (red) / +lines added (green) | branch
 #         (always shown, "-" placeholder) | worktree (always shown, "-"
 #         placeholder) | PR #123 (only shown when an open PR exists)
@@ -9,15 +17,6 @@
 #         omitted if no recognized language marker is found)
 
 input=$(cat)
-
-# --- debug logging ---
-# Writes (overwrites) the exact JSON payload Claude Code passed on stdin for
-# this invocation, so we can diff it against the hand-crafted test JSON used
-# during manual testing. Overwritten (not appended) each call to keep this
-# bounded on disk; always reflects the most recent statusLine refresh.
-DEBUG_INPUT_FILE="$HOME/.claude/statusline-debug-input.json"
-DEBUG_FIELDS_FILE="$HOME/.claude/statusline-debug-fields.log"
-printf '%s' "$input" > "$DEBUG_INPUT_FILE" 2>/dev/null
 
 # --- colors ---
 RESET="\033[0m"
@@ -75,8 +74,14 @@ if [ -z "$effort_level" ] || [ "$effort_level" = "null" ]; then
 fi
 
 used_pct=$(printf '%s' "$input" | jq -r '.context_window.used_percentage // empty' 2>/dev/null)
-ctx_input=$(printf '%s' "$input" | jq -r '.context_window.total_input_tokens // 0' 2>/dev/null)
+# Used-context numerator for the pct fallback and the used/max fraction:
+# current_usage input + cache creation + cache read (what used_percentage is
+# based on); null/missing parts count as 0, empty if current_usage is absent.
+ctx_input=$(printf '%s' "$input" | jq -r 'try (.context_window.current_usage | if type == "object" then ([.input_tokens, .cache_creation_input_tokens, .cache_read_input_tokens] | map(numbers) | add // 0 | floor) else empty end) catch empty' 2>/dev/null)
 ctx_max=$(printf '%s' "$input" | jq -r '.context_window.context_window_size // 0' 2>/dev/null)
+# Session total tokens (input + output); missing/non-numeric fields count as 0.
+session_tokens=$(printf '%s' "$input" | jq -r '[(.context_window.total_input_tokens // 0), (.context_window.total_output_tokens // 0) | numbers] | add // 0 | floor' 2>/dev/null)
+session_tokens=${session_tokens:-0}
 
 cost_usd=$(printf '%s' "$input" | jq -r '.cost.total_cost_usd // empty' 2>/dev/null)
 session_duration_ms=$(printf '%s' "$input" | jq -r '.cost.total_duration_ms // empty' 2>/dev/null)
@@ -99,15 +104,29 @@ format_tokens() {
     printf '0'
     return
   fi
-  if [ "$n" -ge 1000 ] 2>/dev/null; then
+  if [ "$n" -ge 1000000 ] 2>/dev/null; then
+    awk -v n="$n" 'BEGIN { printf "%.1fM", n/1000000 }'
+  elif [ "$n" -ge 1000 ] 2>/dev/null; then
     awk -v n="$n" 'BEGIN { printf "%.1fk", n/1000 }'
   else
     printf '%s' "$n"
   fi
 }
 
-ctx_input_fmt=$(format_tokens "$ctx_input")
+# Keep ctx_max numeric (jq may yield a non-integer); then settle the numerator:
+# current_usage sum, else round(pct * window / 100), else 0.
+ctx_max=${ctx_max%%.*}
+case "$ctx_max" in ''|*[!0-9]*) ctx_max=0 ;; esac
+ctx_used="$ctx_input"
+if [ -z "$ctx_used" ]; then
+  ctx_used=$(awk -v p="$used_pct" -v cm="$ctx_max" 'BEGIN {
+    if (p != "" && p != "null" && (cm + 0) > 0) printf "%d", int((p + 0) * cm / 100 + 0.5)
+    else print 0
+  }')
+fi
+ctx_input_fmt=$(format_tokens "$ctx_used")
 ctx_max_fmt=$(format_tokens "$ctx_max")
+session_tokens_fmt=$(format_tokens "$session_tokens")
 
 # --- helper: print $1 copies of character $2 (pure bash, no printf/sed
 # pipeline so it can't be tripped up by locale or multi-byte UTF-8 handling
@@ -185,8 +204,10 @@ if [ "$pct_int" -ge 0 ] 2>/dev/null; then
     fi
   done
   bar="${bar}${RESET}"
+  pct_label=" ${pct_int}%"
 else
   bar="${GRAY}$(repeat_char "$bar_width" "$BLOCK_EMPTY")${RESET}"
+  pct_label=""
 fi
 
 # --- cost ---
@@ -248,7 +269,8 @@ fi
 # --- line 1: model | effort | context bar - size/max | cost ---
 # effort_level always shows (defaults to "none" above when unavailable).
 line1="${BOLD}${model_name}${RESET} ${GRAY}|${RESET} ${MAGENTA_VIVID}${effort_level}${RESET}"
-line1="${line1} ${GRAY}|${RESET} ${bar} ${GRAY}-${RESET} ${ctx_input_fmt}/${ctx_max_fmt}"
+line1="${line1} ${GRAY}|${RESET} ${bar}${pct_label} ${GRAY}-${RESET} ${ctx_input_fmt}/${ctx_max_fmt}"
+line1="${line1} ${GRAY}|${RESET} ${BLUE_VIVID}Σ ${session_tokens_fmt}${RESET}"
 line1="${line1} ${GRAY}|${RESET} ${CYAN_VIVID}${cost_fmt}${RESET}"
 if [ -n "$session_duration_fmt" ]; then
   line1="${line1} ${GRAY}|${RESET} ${YELLOW_TRUE}${session_duration_fmt}${RESET}"
@@ -293,25 +315,5 @@ if [ -n "$lang_badge" ]; then
 else
   line3="${GRAY}${display_dir}${RESET}"
 fi
-
-# --- debug logging: summary of every parsed/computed field ---
-# Compare this against a manual run with the same test JSON to see exactly
-# which field(s) Claude Code is populating differently in real usage.
-{
-  echo "timestamp: $(date '+%Y-%m-%d %H:%M:%S')"
-  echo "model_name: [${model_name}]"
-  echo "effort_level (raw): [$(printf '%s' "$input" | jq -c '.effort // "MISSING"' 2>/dev/null)]"
-  echo "effort_level (parsed): [${effort_level}]"
-  echo "context_window (raw): [$(printf '%s' "$input" | jq -c '.context_window // "MISSING"' 2>/dev/null)]"
-  echo "used_pct (parsed): [${used_pct}]"
-  echo "ctx_input/ctx_max (parsed): [${ctx_input}]/[${ctx_max}]"
-  echo "pct_int (final, incl. fallback calc): [${pct_int}]"
-  echo "filled/bar_width: [${filled:-n/a}]/[${bar_width}]"
-  echo "cost (raw): [$(printf '%s' "$input" | jq -c '.cost // "MISSING"' 2>/dev/null)]  session_duration_fmt: [${session_duration_fmt:-none}]"
-  echo "repo_name: [${repo_name}]  worktree_display: [${worktree_display}]  branch_display: [${branch_display}]"
-  echo "pr (raw): [$(printf '%s' "$input" | jq -c '.pr // "MISSING"' 2>/dev/null)]  pr_number: [${pr_number}]  pr_review_state: [${pr_review_state}]"
-  echo "cwd: [${cwd}]  git_top: [${git_top}]  lang_root: [${lang_root}]  lang_badge: [${lang_badge:-none}]"
-  echo "---"
-} > "$DEBUG_FIELDS_FILE" 2>/dev/null
 
 printf "%b\n%b\n%b\n" "$line1" "$line2" "$line3"
