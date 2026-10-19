@@ -5,11 +5,16 @@
 #         (used_percentage, the single source for bar and label) - used/max
 #         (current context: current_usage input + cache creation + cache read,
 #         over context_window_size; derived from the % if current_usage is
-#         null) | Σ total_input_tokens + total_output_tokens | cost | duration
-#         Legend: Σ is the sum of context_window.total_input_tokens and
-#         total_output_tokens as reported by Claude Code (per the statusline
-#         docs these describe the most recent API response, not a running
-#         session total); used/max is what the % is based on.
+#         null) | Σ session total | cost | duration
+#         Legend: Σ = session total (uncached input + cache creation + output)
+#         summed over the unique assistant messages of the session transcript
+#         (transcript_path), deduped by message.id keeping the LAST usage seen
+#         (streamed entries repeat an id). cache_read_input_tokens are EXCLUDED
+#         since they re-count the whole context every turn; to include them,
+#         edit the one-line SIGMA_EXPR below. Computed incrementally with a
+#         per-session cache in ~/.claude/cache (byte offset + per-id values).
+#         Missing/unreadable transcript => "Σ 0". used/max is what the % is
+#         based on.
 # Line 2: repo | -lines removed (red) / +lines added (green) | branch
 #         (always shown, "-" placeholder) | worktree (always shown, "-"
 #         placeholder) | PR #123 (only shown when an open PR exists)
@@ -79,9 +84,79 @@ used_pct=$(printf '%s' "$input" | jq -r '.context_window.used_percentage // empt
 # based on); null/missing parts count as 0, empty if current_usage is absent.
 ctx_input=$(printf '%s' "$input" | jq -r 'try (.context_window.current_usage | if type == "object" then ([.input_tokens, .cache_creation_input_tokens, .cache_read_input_tokens] | map(numbers) | add // 0 | floor) else empty end) catch empty' 2>/dev/null)
 ctx_max=$(printf '%s' "$input" | jq -r '.context_window.context_window_size // 0' 2>/dev/null)
-# Session total tokens (input + output); missing/non-numeric fields count as 0.
-session_tokens=$(printf '%s' "$input" | jq -r '[(.context_window.total_input_tokens // 0), (.context_window.total_output_tokens // 0) | numbers] | add // 0 | floor' 2>/dev/null)
-session_tokens=${session_tokens:-0}
+transcript_path=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
+session_id=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
+
+# Σ definition: per-message tokens counted in the session total (jq expression
+# on message.usage). Add `+ (.cache_read_input_tokens // 0)` to include reads.
+SIGMA_EXPR='(.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.output_tokens // 0)'
+
+# Session total from the transcript, incremental. Cache file (per session):
+#   line 1: "<byte offset>|<inode>|<SIGMA_EXPR>"  (any mismatch => recompute)
+#   rest:   "<message id>\t<tokens>" (last usage seen per id)
+# Only complete (newline-terminated) lines are consumed; malformed lines and
+# lines without usage are skipped. Any failure degrades to 0, never an error.
+# Runs in a subshell so its EXIT trap (temp dir cleanup) never touches the
+# script's own traps; a SIGKILL can still leave a .sigma.* dir (pruned later).
+compute_session_tokens() (
+  local tp="$1" key cdir cfile size ino off=0 cino cexpr hdr tmp chunk csize consumed partial wd snap fresh=0
+  [ -n "$tp" ] && [ -r "$tp" ] && [ -f "$tp" ] || { echo 0; return; }
+  key="${session_id:-$(basename "$tp" .jsonl)}"
+  key=$(printf '%s' "$key" | tr -c 'A-Za-z0-9_-' '_')
+  cdir="$HOME/.claude/cache"
+  mkdir -p "$cdir" 2>/dev/null || { echo 0; return; }
+  cfile="$cdir/statusline-sigma-$key"
+  size=$(wc -c < "$tp" 2>/dev/null | tr -d ' ')
+  ino=$(stat -f %i "$tp" 2>/dev/null || stat -c %i "$tp" 2>/dev/null)
+  wd=$(mktemp -d "$cdir/.sigma.XXXXXX" 2>/dev/null) || { echo 0; return; }
+  trap 'rm -rf "$wd"' EXIT
+  trap 'exit 1' HUP INT TERM
+  tmp="$wd/new.cache"; chunk="$wd/chunk"; snap="$wd/snap"
+
+  # Snapshot the cache once (mv replaces the inode, so one cp is consistent);
+  # header and body both come from this single copy.
+  if [ -r "$cfile" ]; then cp "$cfile" "$snap" 2>/dev/null || : > "$snap"; else fresh=1; : > "$snap"; fi
+  if [ -s "$snap" ]; then
+    hdr=$(head -n 1 "$snap" 2>/dev/null)
+    off=${hdr%%|*}; cexpr=${hdr#*|}; cino=${cexpr%%|*}; cexpr=${cexpr#*|}
+    case "$off" in ''|*[!0-9]*) off=0 ;; esac
+    if [ "$cino" != "$ino" ] || [ "$cexpr" != "$SIGMA_EXPR" ] || [ "$off" -gt "$size" ]; then
+      off=0
+    fi
+  fi
+  if [ "$off" -eq 0 ]; then : > "$wd/old"; else tail -n +2 "$snap" > "$wd/old" 2>/dev/null; fi
+
+  # Read the new bytes (snapshot up to $size), drop a trailing partial line.
+  tail -c +"$((off + 1))" "$tp" 2>/dev/null | head -c "$((size - off))" > "$chunk"
+  csize=$(wc -c < "$chunk" | tr -d ' ')
+  consumed=$csize
+  if [ "$csize" -gt 0 ] && [ "$(tail -c 1 "$chunk" | od -An -c | tr -d ' ')" != '\n' ]; then
+    partial=$(tail -n 1 "$chunk" | wc -c | tr -d ' ')
+    consumed=$((csize - partial))
+  fi
+
+  head -c "$consumed" "$chunk" | grep -F '"output_tokens"' | jq -R -r --arg o "$off" "
+    fromjson? | select(.type == \"assistant\" and (.message.usage | type) == \"object\")
+    | [(.message.id // .requestId // (\"n\" + \$o + \"_\" + (input_line_number | tostring))),
+       (.message.usage | ($SIGMA_EXPR))] | @tsv" 2>/dev/null > "$wd/new"
+
+  # Merge old + new (last wins per id), write cache, emit total.
+  cat "$wd/old" "$wd/new" | awk -F'\t' -v hdr="$((off + consumed))|$ino|$SIGMA_EXPR" -v out="$tmp" '
+    NF >= 2 && $2 ~ /^[0-9]+$/ { if (!($1 in v)) ord[++n] = $1; v[$1] = $2 }
+    END {
+      print hdr > out
+      for (i = 1; i <= n; i++) { print ord[i] "\t" v[ord[i]] > out; t += v[ord[i]] }
+      printf "%d\n", t
+    }'
+  mv -f "$tmp" "$cfile" 2>/dev/null
+  # Prune stale caches/temp dirs only on the first refresh of a session.
+  if [ "$fresh" -eq 1 ]; then
+    find "$cdir" -maxdepth 1 -name 'statusline-sigma-*' ! -name "statusline-sigma-$key" -mtime +14 -delete 2>/dev/null
+    find "$cdir" -maxdepth 1 -type d -name '.sigma.*' ! -path "$wd" -mmin +60 -exec rm -rf {} + 2>/dev/null
+  fi
+)
+session_tokens=$(compute_session_tokens "$transcript_path" 2>/dev/null)
+case "$session_tokens" in ''|*[!0-9]*) session_tokens=0 ;; esac
 
 cost_usd=$(printf '%s' "$input" | jq -r '.cost.total_cost_usd // empty' 2>/dev/null)
 session_duration_ms=$(printf '%s' "$input" | jq -r '.cost.total_duration_ms // empty' 2>/dev/null)
