@@ -18,17 +18,17 @@ All repos under ~/Projects use a bare repo plus worktrees (`.bare/`), except `re
 - Worktree directory name and branch name are separate. Branches may contain `/`; directories never do.
 - Don't use plain `git clone` or `git worktree add <nested path>`.
 
-### Helpers (`~/dotfiles/02-commands.sh`, sourced by `~/.zshrc`; `gwt-help` for reference)
-- `gwt-add <branch> [base=main] [dir=<branch>]`: create a worktree and cd into it. Run it inside the repo.
+### Helpers (`~/dotfiles/05-worktrees.sh`, sourced by `~/.zshrc`; `gwt-help` for reference)
+- `gwt-add <branch> [base=main] [dir=<branch with / replaced by ->]`: create a worktree and cd into it. Run it inside the repo.
   - Existing local branch: checked out, base ignored. Remote-only branch: tracked. Otherwise created from the base.
-  - Always pass `[dir]` (3rd arg), or a branch with `/` creates a nested directory.
+  - The dir defaults to the branch name with every `/` replaced by `-`; pass `[dir]` (3rd arg) for a custom name.
   - Example: `gwt-add feature/tool-824 main feature-tool-824-report-issue-shortcut`
   - Scripts and agents: `git -C ~/Projects/<repo>/main worktree add <path> -b <branch> <base>` (the cd does not persist).
 - `proj <repo> [dir]`: cd to a worktree (fzf picker if dir is omitted). `gwt-ls [repo]`, `gwt-status [repo]`: list worktrees, show dirty/clean state.
-- `gwt-fork <branch>`: new worktree from the current branch (no dir arg; the directory is named after the branch).
-- `gwt-init <url>`, `gwt-migrate [repo]`: bootstrap or convert a repo. `g-clean [base]`: delete merged local branches.
-- Aliases: `g-st`, `g-ls`, `g-add`, `g-fork`, `g-init`, `g-migrate`, `g-help`, `g-clean`.
-- Jump with `proj <repo> <dir>`, delete with `git worktree remove <dir>`. `gwt-switch`/`gwt-kill` assume dir == branch, and `gwt-kill` force-removes and runs `branch -D`.
+- `gwt-fork <branch> [dir]`: new worktree from the current branch (or the current commit when HEAD is detached).
+- `gwt-init <url> [dir]`, `gwt-migrate [repo]`: bootstrap or convert a repo (`gwt-migrate` lists gitignored files and asks before deleting; it refuses `reconcile-schema`). `g-clean [base]`: delete merged local branches (skips branches checked out in a worktree).
+- Aliases: `g-st`, `g-ls`, `g-add`, `g-switch`, `g-kill`, `g-fork`, `g-init`, `g-migrate`, `g-help`, `g-clean`.
+- Jump with `proj <repo> <dir>` or `gwt-switch [branch|dir]`, delete with `git worktree remove <dir>` or `gwt-kill [--force] [branch]`. `gwt-switch`/`gwt-kill` resolve the path from `git worktree list` (no dir == branch assumption); `gwt-kill` asks for confirmation, refuses main/master/the default branch, and only force-removes and runs `branch -D` with `--force`.
 - Rename or move a worktree: `git worktree move <old> <new>` (the branch is not renamed).
 - Gitignored env files (e.g. `.env.local`) are not copied by any helper and live per app (`apps/<app>/.env.local`, e.g. apps/branch-portal-fe, apps/consumer-portal-fe), not at the worktree root. After creating a worktree, copy each one from the same relative path in `main/`, e.g. `cp ../main/apps/<app>/.env.local apps/<app>/`.
 

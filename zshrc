@@ -48,6 +48,7 @@ plugins=(
 [ -f $DOTFILES_DIR/02-commands.sh ] && . $DOTFILES_DIR/02-commands.sh
 [ -f $DOTFILES_DIR/03-git-insights.sh ] && . $DOTFILES_DIR/03-git-insights.sh
 [ -f $DOTFILES_DIR/04-jq-commands.sh ] && . $DOTFILES_DIR/04-jq-commands.sh
+[ -f $DOTFILES_DIR/05-worktrees.sh ] && . $DOTFILES_DIR/05-worktrees.sh
 
 # Loads overrides
 [ -f $ZSH_OVERRIDES ] && . $ZSH_OVERRIDES
